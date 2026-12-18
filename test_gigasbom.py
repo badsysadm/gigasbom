@@ -9,6 +9,7 @@ import requests
 
 from debian_metadata import FIELDS, changelog_fields, control_fields
 from gigasbom import GitLab, export
+from identifiers import identify
 
 
 CHANGELOG = """acl (1:2.3.1-3+test1) unstable; urgency=medium
@@ -82,7 +83,16 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(calls[3].kwargs["params"]["page"], 2)
         self.assertEqual(calls[4].kwargs["params"]["scope"], "all")
         first, second = bom["components"]
-        self.assertEqual(second["group"], "org/team/sub")
+        self.assertEqual(first["group"], "protego")
+        self.assertEqual(second["group"], "protego")
+        self.assertEqual(first["bom-ref"], "gitlab:git.example:1")
+        self.assertEqual(first["purl"], "pkg:generic/protego/app@1%3A2.3.1-3%2Btest1")
+        self.assertEqual(first["cpe"], r"cpe:2.3:a:crpt:app:1\:2.3.1-3\+test1:*:*:*:*:protego:*:*")
+        self.assertEqual(first["swid"]["version"], first["version"])
+        self.assertEqual(second["purl"], "pkg:generic/protego/app")
+        self.assertNotIn("cpe", second)
+        self.assertNotIn("version", second["swid"])
+        self.assertEqual(second["swid"]["tagId"], "git.example/protego/2/app")
         self.assertEqual(bom["dependencies"][0]["dependsOn"],
                          [first["bom-ref"], second["bom-ref"]])
         props = [{p["name"]: p["value"] for p in c["properties"]} for c in (first, second)]
@@ -105,6 +115,21 @@ class InventoryTest(unittest.TestCase):
         self.assertNotIn("version", second)
         for key in (*FIELDS, "changelog:author", "changelog:version"):
             self.assertEqual(props[1]["debian:" + key], "file-not-found")
+
+    def test_identifiers(self):
+        first = {"name": "openssl", "version": "3.0.9-1"}
+        second = first.copy()
+        identify(first, "git.crptech.ru", 12345, "protego", "crpt")
+        identify(second, "git.crptech.ru", 67890, "protego", "crpt")
+        self.assertEqual(first["purl"], "pkg:generic/protego/openssl@3.0.9-1")
+        self.assertEqual(first["cpe"], "cpe:2.3:a:crpt:openssl:3.0.9-1:*:*:*:*:protego:*:*")
+        self.assertEqual(first["swid"], {
+            "tagId": "git.crptech.ru/protego/12345/openssl/3.0.9-1",
+            "name": "openssl", "version": "3.0.9-1", "tagVersion": 1,
+        })
+        self.assertEqual(first["purl"], second["purl"])
+        self.assertEqual(first["cpe"], second["cpe"])
+        self.assertNotEqual(first["swid"]["tagId"], second["swid"]["tagId"])
 
     def test_control(self):
         fields = control_fields(CONTROL)

@@ -4,4 +4,8 @@ gitlab:
   token_env: GITLAB_TOKEN
   timeout: 30
 
+product:
+  name: protego
+  vendor: crpt
+
 output: repositories.cdx.json

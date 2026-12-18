@@ -14,17 +14,24 @@ import requests
 import yaml
 
 from debian_metadata import enrich
+from identifiers import identify
 
 log = logging.getLogger(__name__)
 
 
 class GitLab:
-    def __init__(self, session, config):
+    def __init__(self, session, config, product=None):
         url = config["url"].rstrip("/")
         parsed = urlsplit(url)
         if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None
                 or parsed.path or parsed.query or parsed.fragment):
             raise ValueError("Expected a GitLab URL such as https://git.example.com")
+        product = product or {}
+        self.distribution = product.get("name", "protego").strip().lower()
+        self.vendor = product.get("vendor", "crpt").strip().lower()
+        if not self.distribution or not self.vendor:
+            raise ValueError("Product name and vendor must be non-empty")
+        self.host = parsed.netloc.lower()
         self.api = url + "/api/v4"
         self.timeout = float(config.get("timeout", 30))
         self.session = session
@@ -96,11 +103,11 @@ class GitLab:
         }
         log.info("Tags: %d, MRs: %s, default branch: %s", len(tags),
                  props["merge_requests_count"], props["default_branch"] or "-")
-        namespace, name = project["path_with_namespace"].rsplit("/", 1)
+        name = project["path_with_namespace"].rsplit("/", 1)[-1]
         component = {
             "type": "application",
-            "bom-ref": f"{self.api}/projects/{project['id']}",
-            "group": namespace,
+            "bom-ref": f"gitlab:{self.host}:{project['id']}",
+            "group": self.distribution,
             "name": name,
             "externalReferences": [{"type": "vcs", "url": url}],
             "properties": [
@@ -114,6 +121,7 @@ class GitLab:
         log.info("Reading project license")
         details = self.get(path, {"license": "true"}).json()
         enrich(component, changelog, control, details)
+        identify(component, self.host, project["id"], self.distribution, self.vendor)
         return component
 
     def inventory(self, group):
@@ -128,10 +136,18 @@ class GitLab:
             raise ValueError("No visible projects in the group")
         log.info("Found %d repositories", len(projects))
         components = []
+        seen = {}
         for index, key in enumerate(sorted(projects), 1):
             project = projects[key]
             log.info("[%d/%d] %s", index, len(projects), project["path_with_namespace"])
-            components.append(self.component(project))
+            component = self.component(project)
+            purl = component["purl"]
+            if purl in seen:
+                log.warning("Duplicate PURL %s for GitLab projects %s and %s",
+                            purl, seen[purl], key)
+            else:
+                seen[purl] = key
+            components.append(component)
         root = self.api + path
         return {
             "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
@@ -154,7 +170,7 @@ def export(config_path):
     if not group:
         raise ValueError("Missing GitLab group")
     with requests.Session() as session:
-        client = GitLab(session, gitlab)
+        client = GitLab(session, gitlab, config.get("product"))
         with output.open("w", encoding="utf-8") as stream:
             bom = client.inventory(group)
             log.info("Writing %s", output)
