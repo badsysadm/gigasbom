@@ -2,15 +2,18 @@
 
 import argparse
 import json
+import logging
 import os
+import signal
 import sys
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 import requests
 import yaml
+
+log = logging.getLogger(__name__)
 
 
 class GitLab:
@@ -25,7 +28,7 @@ class GitLab:
         self.session = session
         if env := config.get("token_env"):
             if not os.getenv(env):
-                raise ValueError(f"Missing environment variable {env}")
+                raise ValueError("Missing GitLab token. Check the environment variable named by token_env")
             if parsed.scheme != "https":
                 raise ValueError("Use HTTPS for authenticated GitLab access")
             session.headers["PRIVATE-TOKEN"] = os.environ[env]
@@ -33,6 +36,7 @@ class GitLab:
     def pages(self, path, **params):
         page = 1
         while True:
+            log.info("GET %s (page %d)", path, page)
             response = self.session.get(
                 self.api + path, params=dict(params, page=page, per_page=100),
                 timeout=self.timeout, allow_redirects=False,
@@ -74,6 +78,8 @@ class GitLab:
             "merge_requests_count": str(self.mr_count(path)),
             "default_branch": project.get("default_branch") or "",
         }
+        log.info("Tags: %d, MRs: %s, default branch: %s", len(tags),
+                 props["merge_requests_count"], props["default_branch"] or "-")
         namespace, name = project["path_with_namespace"].rsplit("/", 1)
         return {
             "type": "application",
@@ -87,6 +93,7 @@ class GitLab:
         }
 
     def inventory(self, group):
+        log.info("Scanning GitLab group %s and subgroups", group)
         path = "/groups/" + quote(group, safe="")
         projects = {}
         for items, _ in self.pages(path + "/projects", include_subgroups="true",
@@ -95,7 +102,12 @@ class GitLab:
                 projects[project["id"]] = project
         if not projects:
             raise ValueError("No visible projects in the group")
-        components = [self.component(projects[key]) for key in sorted(projects)]
+        log.info("Found %d repositories", len(projects))
+        components = []
+        for index, key in enumerate(sorted(projects), 1):
+            project = projects[key]
+            log.info("[%d/%d] %s", index, len(projects), project["path_with_namespace"])
+            components.append(self.component(project))
         root = self.api + path
         return {
             "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
@@ -118,22 +130,35 @@ def export(config_path):
     if not group:
         raise ValueError("Missing GitLab group")
     with requests.Session() as session:
-        bom = GitLab(session, gitlab).inventory(group)
-    with NamedTemporaryFile(dir=output.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-    try:
-        temporary.write_text(json.dumps(bom, ensure_ascii=False, indent=2) + "\n",
-                             encoding="utf-8")
-        temporary.replace(output)
-    finally:
-        temporary.unlink(missing_ok=True)
-    print(f"{len(bom['components'])} repositories: {output}")
+        client = GitLab(session, gitlab)
+        with output.open("w", encoding="utf-8") as stream:
+            bom = client.inventory(group)
+            log.info("Writing %s", output)
+            json.dump(bom, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+    log.info("Exported %d repositories to %s", len(bom["components"]), output)
+
+
+def stop(signum, frame):
+    raise SystemExit(128 + signum)
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+                        datefmt="%H:%M:%S")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path("config.yaml"))
+    args = parser.parse_args()
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGQUIT):
+        signal.signal(sig, stop)
     try:
-        export(parser.parse_args().config)
-    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as error:
-        sys.exit(f"Export failed: {error}")
+        export(args.config)
+    except SystemExit as error:
+        log.warning("Export stopped by %s", signal.Signals(error.code - 128).name)
+        raise
+    except yaml.YAMLError:
+        log.error("Invalid YAML in %s", args.config)
+        sys.exit(1)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        log.error("Export failed: %s", error)
+        sys.exit(1)

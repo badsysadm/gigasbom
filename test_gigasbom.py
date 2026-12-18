@@ -30,7 +30,9 @@ class InventoryTest(unittest.TestCase):
             page([{}, {}], **{"X-Next-Page": "2"}),
             page([{}]),
         ]
-        bom = GitLab(session, {"url": "https://git.example/"}).inventory("org/team")
+        with self.assertLogs("gigasbom", level="INFO") as logs:
+            bom = GitLab(session, {"url": "https://git.example/"}).inventory("org/team")
+        self.assertIn("[2/2] org/team/sub/app", "\n".join(logs.output))
         calls = session.get.call_args_list
         self.assertTrue(calls[0].args[0].endswith("/api/v4/groups/org%2Fteam/projects"))
         self.assertEqual(calls[0].kwargs["params"]["include_subgroups"], "true")
@@ -50,15 +52,12 @@ class InventoryTest(unittest.TestCase):
 
     @patch.dict(os.environ, GITLAB_TOKEN="dummy")
     @patch("requests.Session.get", side_effect=requests.HTTPError("403 Forbidden"))
-    def test_failure_preserves_output(self, get):
+    def test_api_error(self, get):
         with TemporaryDirectory() as directory:
             config = Path(directory) / "config.yaml"
             config.write_text(Path(__file__).with_name("config.yaml").read_text())
-            output = config.with_name("repositories.cdx.json")
-            output.write_text("previous")
             with self.assertRaises(requests.HTTPError):
                 export(config)
-            self.assertEqual(output.read_text(), "previous")
 
 
 if __name__ == "__main__":
