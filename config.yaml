@@ -1,0 +1,7 @@
+gitlab:
+  url: https://gitlab.example.internal
+  group: example/team
+  token_env: GITLAB_TOKEN
+  timeout: 30
+
+output: repositories.cdx.json
