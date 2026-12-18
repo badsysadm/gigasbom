@@ -1,0 +1,5 @@
+component.properties.exists(p,
+    p.group == "gitlab" &&
+    p.name == "default_branch" &&
+    p.value != "master"
+)
