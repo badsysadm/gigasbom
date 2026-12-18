@@ -13,6 +13,8 @@ from uuid import uuid4
 import requests
 import yaml
 
+from debian_metadata import enrich
+
 log = logging.getLogger(__name__)
 
 
@@ -33,17 +35,31 @@ class GitLab:
                 raise ValueError("Use HTTPS for authenticated GitLab access")
             session.headers["PRIVATE-TOKEN"] = os.environ[env]
 
+    def get(self, path, params, *, optional_file=False):
+        response = self.session.get(
+            self.api + path, params=params, timeout=self.timeout, allow_redirects=False,
+        )
+        if optional_file and response.status_code == 404:
+            return None
+        response.raise_for_status()
+        if response.status_code != 200:
+            raise ValueError(f"{path}: unexpected HTTP {response.status_code}")
+        return response
+
+    def debian_file(self, path, filename, branch):
+        log.info("Reading %s at %s", filename, branch)
+        endpoint = f"{path}/repository/files/{quote(filename, safe='')}/raw"
+        response = self.get(endpoint, {"ref": branch}, optional_file=True)
+        if response is None:
+            log.warning("%s: file-not-found", filename)
+            return None
+        return response.content.decode("utf-8-sig", errors="replace")
+
     def pages(self, path, **params):
         page = 1
         while True:
             log.info("GET %s (page %d)", path, page)
-            response = self.session.get(
-                self.api + path, params=dict(params, page=page, per_page=100),
-                timeout=self.timeout, allow_redirects=False,
-            )
-            response.raise_for_status()
-            if response.status_code != 200:
-                raise ValueError(f"{path}: unexpected HTTP {response.status_code}")
+            response = self.get(path, dict(params, page=page, per_page=100))
             items = response.json()
             if not isinstance(items, list):
                 raise ValueError(f"{path}: expected a JSON array")
@@ -81,7 +97,7 @@ class GitLab:
         log.info("Tags: %d, MRs: %s, default branch: %s", len(tags),
                  props["merge_requests_count"], props["default_branch"] or "-")
         namespace, name = project["path_with_namespace"].rsplit("/", 1)
-        return {
+        component = {
             "type": "application",
             "bom-ref": f"{self.api}/projects/{project['id']}",
             "group": namespace,
@@ -91,6 +107,14 @@ class GitLab:
                 {"name": "gitlab:" + key, "value": value} for key, value in props.items()
             ],
         }
+
+        branch = project.get("default_branch") or "HEAD"
+        changelog = self.debian_file(path, "debian/changelog", branch)
+        control = self.debian_file(path, "debian/control", branch)
+        log.info("Reading project license")
+        details = self.get(path, {"license": "true"}).json()
+        enrich(component, changelog, control, details)
+        return component
 
     def inventory(self, group):
         log.info("Scanning GitLab group %s and subgroups", group)

@@ -7,7 +7,41 @@ from unittest.mock import Mock, patch
 
 import requests
 
+from debian_metadata import FIELDS, changelog_fields, control_fields
 from gigasbom import GitLab, export
+
+
+CHANGELOG = """acl (1:2.3.1-3+test1) unstable; urgency=medium
+
+  * Updated.
+
+ -- Иван Петров <ivan@example.org>  Fri, 18 Dec 2026 01:00:00 +0000
+
+acl (2.3.1-2) stable; urgency=low
+
+ -- Old Author <old@example.org>  Tue, 01 Dec 2026 01:00:00 +0000
+"""
+
+CONTROL = """Source: acl
+XBS-Private-Deb-Source: Debian
+XBS-Private-Debian-Version: 2.3.1-3
+XBS-Private-Build-Config: autoconf,
+ automake, libtool
+XBS-Private-Compiler: gcc
+XBS-Private-Lang: c
+XBS-Private-Source-Origin: https://git.example/acl.git
+XBS-Private-Source-Name: acl
+XBS-Private-Repo-Host: git.example
+XBS-Private-Repo-Path: org/team/app
+
+Package: acl
+XB-Private-Security-Function: no
+XB-Private-Attack-Surface: yes
+
+Package: libacl
+xb-private-security-function: yes
+XB-Private-Attack-Surface: yes
+"""
 
 
 def page(items, **headers):
@@ -26,9 +60,17 @@ class InventoryTest(unittest.TestCase):
             page([{"name": "v2"}], **{"X-Next-Page": "2"}),
             page([{"name": "v1"}]),
             page([{}], **{"X-Total": "210"}),
+            Mock(status_code=200, content=CHANGELOG.encode()),
+            Mock(status_code=200, content=CONTROL.encode()),
+            page({"license": {"name": "MIT License"},
+                  "license_url": "https://git.example/org/team/app/-/blob/main/LICENSE"}),
+
             page([]),
             page([{}, {}], **{"X-Next-Page": "2"}),
             page([{}]),
+            Mock(status_code=404),
+            Mock(status_code=404),
+            page({"license": None}),
         ]
         with self.assertLogs("gigasbom", level="INFO") as logs:
             bom = GitLab(session, {"url": "https://git.example/"}).inventory("org/team")
@@ -49,6 +91,43 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(props[1]["gitlab:merge_requests_count"], "3")
         self.assertEqual(props[1]["gitlab:tags"], "[]")
         self.assertEqual(props[1]["gitlab:default_branch"], "")
+
+        self.assertTrue(calls[5].args[0].endswith("/repository/files/debian%2Fchangelog/raw"))
+        self.assertTrue(calls[6].args[0].endswith("/repository/files/debian%2Fcontrol/raw"))
+        for call in calls[5:7]:
+            self.assertEqual(call.kwargs["params"]["ref"], "main")
+        self.assertEqual(calls[7].kwargs["params"], {"license": "true"})
+        self.assertEqual(first["version"], "1:2.3.1-3+test1")
+        self.assertEqual(first["authors"], [{"name": "Иван Петров", "email": "ivan@example.org"}])
+        self.assertEqual(first["licenses"][0]["license"]["name"], "MIT License")
+        self.assertEqual(props[0]["debian:XB-Private-Security-Function:2"], "yes")
+        self.assertNotIn("licenses", second)
+        self.assertNotIn("version", second)
+        for key in (*FIELDS, "changelog:author", "changelog:version"):
+            self.assertEqual(props[1]["debian:" + key], "file-not-found")
+
+    def test_control(self):
+        fields = control_fields(CONTROL)
+        self.assertNotIn("unknown", fields.values())
+        self.assertEqual(fields["XBS-Private-Source-Origin"], "https://git.example/acl.git")
+        self.assertEqual(fields["XBS-Private-Build-Config"], "autoconf, automake, libtool")
+        self.assertNotIn("XB-Private-Attack-Surface:2", fields)
+        self.assertEqual(set(control_fields("XB-Private-Attack-Surface:  ").values()), {"unknown"})
+
+    def test_incomplete_entry(self):
+        entry = changelog_fields("acl (2) unstable; urgency=low\n\n" + CHANGELOG)
+        self.assertEqual(entry["changelog:version"], "2")
+        self.assertEqual(entry["changelog:author"], "unknown")
+        self.assertEqual(set(changelog_fields("").values()), {"unknown"})
+
+    def test_forbidden_file_is_an_error(self):
+        session = Mock()
+        session.get.return_value.status_code = 403
+        session.get.return_value.raise_for_status.side_effect = requests.HTTPError("Forbidden")
+        with self.assertRaises(requests.HTTPError):
+            GitLab(session, {"url": "https://git.example"}).debian_file(
+                "/projects/123", "debian/control", "release/main"
+            )
 
     @patch.dict(os.environ, GITLAB_TOKEN="dummy")
     @patch("requests.Session.get", side_effect=requests.HTTPError("403 Forbidden"))

@@ -1,0 +1,5 @@
+component.properties.exists(p,
+    p.group == "debian" &&
+    (p.name == "XB-Private-Security-Function" || p.name.startsWith("XB-Private-Security-Function:")) &&
+    p.value.matches("(?i)^(yes|true|1)$")
+)

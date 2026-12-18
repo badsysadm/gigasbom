@@ -1,0 +1,4 @@
+component.properties.exists(p,
+    p.group == "debian" &&
+    p.value == "unknown"
+)
