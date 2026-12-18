@@ -4,9 +4,11 @@ import re
 
 UNKNOWN = "unknown"
 MISSING = "file-not-found"
-FIELDS = (
+FLAGS = (
     "XB-Private-Security-Function",
     "XB-Private-Attack-Surface",
+)
+FIELDS = FLAGS + (
     "XBS-Private-Deb-Source",
     "XBS-Private-Debian-Version",
     "XBS-Private-Build-Config",
@@ -65,6 +67,15 @@ def control_fields(text):
 
     result = {}
     for field, entries in values.items():
+        if field in FLAGS:
+            flags = {value.strip().lower() for value in entries}
+            if flags & {"true", "yes", "1"}:
+                result[field] = "true"
+            elif flags and flags <= {"false", "no", "0"}:
+                result[field] = "false"
+            else:
+                result[field] = UNKNOWN
+            continue
         distinct = dict.fromkeys(value.strip() or UNKNOWN for value in entries)
         # Dependency-Track deduplicates properties by group and name.
         for index, value in enumerate(distinct or [UNKNOWN], 1):

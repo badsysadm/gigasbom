@@ -41,7 +41,9 @@ unset GITLAB_TOKEN
 
 Скрипт запрашивает через GitLab API файлы `debian/changelog` и `debian/control`. Если GitLab не указал ветку, используется `HEAD`. Из верхней записи changelog берутся версия пакета (включая эпоху и ревизию) и подписант. Они попадают в `version` и `authors` компонента, а также в свойства `debian:changelog:version` и `debian:changelog:author`.
 
-Все 11 полей control из [списка FIELDS](debian_metadata.py) сохраняются под исходными именами с префиксом `debian:`, например `debian:XB-Private-Security-Function` и `debian:XBS-Private-Compiler`. Значения собираются по всему файлу. Одинаковые значения объединяются, а для разных значений одного поля добавляются суффиксы `:2`, `:3` и далее. Это позволяет различать значения в Dependency-Track. Поле считается отсутствующим, если ни одна секция его не содержит.
+Все 11 полей control из [списка FIELDS](debian_metadata.py) сохраняются под исходными именами с префиксом `debian:`, например `debian:XB-Private-Security-Function` и `debian:XBS-Private-Compiler`. Значения собираются по всему файлу. Для `XB-Private-Security-Function` и `XB-Private-Attack-Surface` выводится по одному значению на репозиторий. Любое `true`, `yes` или `1` даёт `true` независимо от регистра и порядка секций. Если все указанные значения равны `false`, `no` или `0`, результат равен `false`. В остальных случаях результат равен `unknown`.
+
+Для остальных полей одинаковые значения объединяются, а для разных значений одного поля добавляются суффиксы `:2`, `:3` и далее. Это позволяет различать значения в Dependency-Track. Поле считается отсутствующим, если ни одна секция его не содержит.
 
 Если файл вернул HTTP 404, каждое его свойство получает значение `file-not-found`. Для пропущенного или пустого поля используется `unknown`. Эти маркеры остаются в свойствах. В стандартные поля версии и автора попадают только извлечённые данные.
 
@@ -53,7 +55,7 @@ unset GITLAB_TOKEN
 
 | Файл | Условие |
 | --- | --- |
-| [security-function.cel](policies/security-function.cel) | `XB-Private-Security-Function` имеет значение `yes`, `true` или `1` без учёта регистра |
+| [security-function.cel](policies/security-function.cel) | `XB-Private-Security-Function` имеет значение `true` |
 | [attack-surface.cel](policies/attack-surface.cel) | То же для `XB-Private-Attack-Surface` |
 | [debian-unknown.cel](policies/debian-unknown.cel) | В свойствах Debian встречается `unknown` |
 | [debian-file-not-found.cel](policies/debian-file-not-found.cel) | В свойствах Debian встречается `file-not-found` |

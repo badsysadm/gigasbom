@@ -100,7 +100,7 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(first["version"], "1:2.3.1-3+test1")
         self.assertEqual(first["authors"], [{"name": "Иван Петров", "email": "ivan@example.org"}])
         self.assertEqual(first["licenses"][0]["license"]["name"], "MIT License")
-        self.assertEqual(props[0]["debian:XB-Private-Security-Function:2"], "yes")
+        self.assertEqual(props[0]["debian:XB-Private-Security-Function"], "true")
         self.assertNotIn("licenses", second)
         self.assertNotIn("version", second)
         for key in (*FIELDS, "changelog:author", "changelog:version"):
@@ -113,6 +113,21 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(fields["XBS-Private-Build-Config"], "autoconf, automake, libtool")
         self.assertNotIn("XB-Private-Attack-Surface:2", fields)
         self.assertEqual(set(control_fields("XB-Private-Attack-Surface:  ").values()), {"unknown"})
+
+    def test_repository_flags(self):
+        for field in ("XB-Private-Security-Function", "XB-Private-Attack-Surface"):
+            for inputs, expected in [
+                (["true", "false"], "true"), (["false", "true"], "true"),
+                (["unknown", "TRUE", "no"], "true"), (["no", "1"], "true"),
+                (["0", "false", "no"], "false"), (["", "false"], "unknown"),
+                ([], "unknown"),
+            ]:
+                with self.subTest(field=field, inputs=inputs):
+                    text = "\n\n".join(f"Package: p{i}\n{field}: {v}"
+                                       for i, v in enumerate(inputs))
+                    fields = control_fields(text)
+                    self.assertEqual(fields[field], expected)
+                    self.assertFalse(any(k.startswith(field + ":") for k in fields))
 
     def test_incomplete_entry(self):
         entry = changelog_fields("acl (2) unstable; urgency=low\n\n" + CHANGELOG)
