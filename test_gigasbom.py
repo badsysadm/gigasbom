@@ -53,7 +53,8 @@ class InventoryTest(unittest.TestCase):
     def test_group(self):
         session = Mock(headers={})
         session.get.side_effect = [
-            page([dict(id=2, path_with_namespace="org/team/sub/app",
+            page([dict(id=3, archived=True, path_with_namespace="org/team/sub/old"),
+                  dict(id=2, archived=False, path_with_namespace="org/team/sub/app",
                        web_url="https://git.example/org/team/sub/app")],
                  **{"X-Next-Page": "2"}),
             page([dict(id=1, path_with_namespace="org/team/app",
@@ -80,6 +81,9 @@ class InventoryTest(unittest.TestCase):
         self.assertTrue(calls[0].args[0].endswith("/api/v4/groups/org%2Fteam/projects"))
         self.assertEqual(calls[0].kwargs["params"]["include_subgroups"], "true")
         self.assertEqual(calls[0].kwargs["params"]["with_shared"], "false")
+        for call in calls[:2]:
+            self.assertEqual(call.kwargs["params"]["archived"], "false")
+        self.assertFalse(any("/projects/3/" in call.args[0] for call in calls))
         self.assertEqual(calls[3].kwargs["params"]["page"], 2)
         self.assertEqual(calls[4].kwargs["params"]["scope"], "all")
         first, second = bom["components"]

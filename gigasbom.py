@@ -129,11 +129,13 @@ class GitLab:
         path = "/groups/" + quote(group, safe="")
         projects = {}
         for items, _ in self.pages(path + "/projects", include_subgroups="true",
-                                   with_shared="false", order_by="id", sort="asc"):
+                                   with_shared="false", archived="false",
+                                   order_by="id", sort="asc"):
             for project in items:
-                projects[project["id"]] = project
+                if not project.get("archived", False):
+                    projects[project["id"]] = project
         if not projects:
-            raise ValueError("No visible projects in the group")
+            raise ValueError("No visible non-archived projects in the group")
         log.info("Found %d repositories", len(projects))
         components = []
         seen = {}
