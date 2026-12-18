@@ -17,8 +17,9 @@ class GitLab:
     def __init__(self, session, config):
         url = config["url"].rstrip("/")
         parsed = urlsplit(url)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username:
-            raise ValueError("Expected a GitLab URL without credentials")
+        if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None
+                or parsed.path or parsed.query or parsed.fragment):
+            raise ValueError("Expected a GitLab URL such as https://git.example.com")
         self.api = url + "/api/v4"
         self.timeout = float(config.get("timeout", 30))
         self.session = session
@@ -117,8 +118,6 @@ def export(config_path):
     if not group:
         raise ValueError("Missing GitLab group")
     with requests.Session() as session:
-        if bundle := gitlab.get("ca_bundle"):
-            session.verify = str(config_path.parent / bundle)
         bom = GitLab(session, gitlab).inventory(group)
     with NamedTemporaryFile(dir=output.parent, delete=False) as stream:
         temporary = Path(stream.name)

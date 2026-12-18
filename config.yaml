@@ -3,6 +3,5 @@ gitlab:
   group: example/team
   token_env: GITLAB_TOKEN
   timeout: 30
-  ca_bundle: null
 
 output: repositories.cdx.json

@@ -30,9 +30,9 @@ class InventoryTest(unittest.TestCase):
             page([{}, {}], **{"X-Next-Page": "2"}),
             page([{}]),
         ]
-        bom = GitLab(session, {"url": "https://git.example/gitlab/"}).inventory("org/team")
+        bom = GitLab(session, {"url": "https://git.example/"}).inventory("org/team")
         calls = session.get.call_args_list
-        self.assertTrue(calls[0].args[0].endswith("/gitlab/api/v4/groups/org%2Fteam/projects"))
+        self.assertTrue(calls[0].args[0].endswith("/api/v4/groups/org%2Fteam/projects"))
         self.assertEqual(calls[0].kwargs["params"]["include_subgroups"], "true")
         self.assertEqual(calls[0].kwargs["params"]["with_shared"], "false")
         self.assertEqual(calls[3].kwargs["params"]["page"], 2)
