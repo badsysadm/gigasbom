@@ -6,7 +6,10 @@ import logging
 import os
 import signal
 import sys
+from copy import copy
 from pathlib import Path
+from queue import Empty, SimpleQueue
+from threading import Event, Thread
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
@@ -34,6 +37,9 @@ class GitLab:
         self.host = parsed.netloc.lower()
         self.api = url + "/api/v4"
         self.timeout = float(config.get("timeout", 30))
+        self.threads = config.get("threads", 4)
+        if type(self.threads) is not int or self.threads < 1:
+            raise ValueError("gitlab.threads must be a positive integer")
         self.session = session
         if env := config.get("token_env"):
             if not os.getenv(env):
@@ -124,6 +130,59 @@ class GitLab:
         identify(component, self.host, project["id"], self.distribution, self.vendor)
         return component
 
+    def collect(self, projects):
+        keys = sorted(projects)
+        workers = min(self.threads, len(keys))
+        log.info("Found %d repositories, using %d threads", len(keys), workers)
+
+        def process(client, index):
+            project = projects[keys[index]]
+            log.info("[%d/%d] %s", index + 1, len(keys), project["path_with_namespace"])
+            return client.component(project)
+
+        if workers == 1:
+            return [process(self, i) for i in range(len(keys))]
+
+        jobs = SimpleQueue()
+        results = SimpleQueue()
+        stopped = Event()
+        for index in range(len(keys)):
+            jobs.put(index)
+
+        def worker():
+            try:
+                with requests.Session() as session:
+                    session.headers.update(self.session.headers)
+                    client = copy(self)
+                    client.session = session
+                    while not stopped.is_set():
+                        try:
+                            index = jobs.get_nowait()
+                        except Empty:
+                            return
+                        results.put((index, process(client, index)))
+            except Exception as error:
+                stopped.set()
+                results.put((None, error))
+
+        # A blocked HTTP request must not delay CLI shutdown on Ctrl+C.
+        threads = [Thread(target=worker, name=f"gitlab-{i + 1}", daemon=True)
+                   for i in range(workers)]
+        components = [None] * len(keys)
+        try:
+            for thread in threads:
+                thread.start()
+            for _ in keys:
+                index, result = results.get()
+                if index is None:
+                    raise result
+                components[index] = result
+            for thread in threads:
+                thread.join()
+        finally:
+            stopped.set()
+        return components
+
     def inventory(self, group):
         log.info("Scanning GitLab group %s and subgroups", group)
         path = "/groups/" + quote(group, safe="")
@@ -136,20 +195,15 @@ class GitLab:
                     projects[project["id"]] = project
         if not projects:
             raise ValueError("No visible non-archived projects in the group")
-        log.info("Found %d repositories", len(projects))
-        components = []
+        components = self.collect(projects)
         seen = {}
-        for index, key in enumerate(sorted(projects), 1):
-            project = projects[key]
-            log.info("[%d/%d] %s", index, len(projects), project["path_with_namespace"])
-            component = self.component(project)
+        for key, component in zip(sorted(projects), components):
             purl = component["purl"]
             if purl in seen:
                 log.warning("Duplicate PURL %s for GitLab projects %s and %s",
                             purl, seen[purl], key)
             else:
                 seen[purl] = key
-            components.append(component)
         root = self.api + path
         return {
             "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
@@ -186,7 +240,7 @@ def stop(signum, frame):
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(threadName)s] %(message)s",
                         datefmt="%H:%M:%S")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path("config.yaml"))

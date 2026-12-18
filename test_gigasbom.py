@@ -2,6 +2,7 @@ import json
 import os
 import unittest
 from pathlib import Path
+from threading import Barrier, current_thread
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
@@ -75,7 +76,7 @@ class InventoryTest(unittest.TestCase):
             page({"license": None}),
         ]
         with self.assertLogs("gigasbom", level="INFO") as logs:
-            bom = GitLab(session, {"url": "https://git.example/"}).inventory("org/team")
+            bom = GitLab(session, {"url": "https://git.example/", "threads": 1}).inventory("org/team")
         self.assertIn("[2/2] org/team/sub/app", "\n".join(logs.output))
         calls = session.get.call_args_list
         self.assertTrue(calls[0].args[0].endswith("/api/v4/groups/org%2Fteam/projects"))
@@ -119,6 +120,43 @@ class InventoryTest(unittest.TestCase):
         self.assertNotIn("version", second)
         for key in (*FIELDS, "changelog:author", "changelog:version"):
             self.assertEqual(props[1]["debian:" + key], "file-not-found")
+
+    def test_parallel_inventory(self):
+        for config, count in [({}, 4), ({"threads": 2}, 2)]:
+            with self.subTest(threads=count):
+                client = GitLab(Mock(headers={"PRIVATE-TOKEN": "test"}),
+                                {"url": "https://git.example", **config})
+                projects = [{"id": i, "path_with_namespace": f"org/p{i}"}
+                            for i in reversed(range(8))]
+                client.pages = Mock(return_value=[(projects, None)])
+                barrier = Barrier(count, timeout=5)
+                sessions = {}
+
+                def component(worker, project):
+                    sessions[current_thread()] = worker.session
+                    barrier.wait()
+                    return {"bom-ref": str(project["id"]), "purl": str(project["id"])}
+
+                with patch.object(GitLab, "component", component):
+                    bom = client.inventory("org")
+                self.assertEqual(len(set(sessions.values())), count)
+                for session in sessions.values():
+                    self.assertEqual(session.headers["PRIVATE-TOKEN"], "test")
+                expected = [str(i) for i in range(8)]
+                self.assertEqual([c["bom-ref"] for c in bom["components"]], expected)
+                self.assertEqual(bom["dependencies"][0]["dependsOn"], expected)
+
+    def test_invalid_threads(self):
+        for value in (0, -1, True, 1.5, "4", None):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "threads"):
+                GitLab(Mock(), {"url": "https://git.example", "threads": value})
+
+    def test_worker_error(self):
+        client = GitLab(Mock(headers={}), {"url": "https://git.example"})
+        projects = {i: {"path_with_namespace": f"org/p{i}"} for i in range(4)}
+        with patch.object(GitLab, "component", side_effect=requests.HTTPError("403")):
+            with self.assertRaisesRegex(requests.HTTPError, "403"):
+                client.collect(projects)
 
     def test_identifiers(self):
         first = {"name": "openssl", "version": "3.0.9-1"}
